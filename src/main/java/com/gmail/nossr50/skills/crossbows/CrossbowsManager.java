@@ -1,9 +1,6 @@
 package com.gmail.nossr50.skills.crossbows;
 
-import static com.gmail.nossr50.util.MetadataConstants.MCMMO_METADATA_VALUE;
-import static com.gmail.nossr50.util.MetadataConstants.METADATA_KEY_CROSSBOW_PROJECTILE;
 import static com.gmail.nossr50.util.skills.CombatUtils.delayArrowMetaCleanup;
-import static com.gmail.nossr50.util.skills.ProjectileUtils.isCrossbowProjectile;
 
 import com.gmail.nossr50.datatypes.player.McMMOPlayer;
 import com.gmail.nossr50.datatypes.skills.PrimarySkillType;
@@ -34,7 +31,7 @@ public class CrossbowsManager extends SkillManager {
 
     public void handleRicochet(@NotNull Plugin pluginRef, @NotNull Arrow arrow,
             @NotNull Vector hitBlockNormal) {
-        if (!isCrossbowProjectile(arrow)) {
+        if (!arrow.isShotFromCrossbow()) {
             return;
         }
 
@@ -65,8 +62,8 @@ public class CrossbowsManager extends SkillManager {
                 normal.multiply(2 * arrowInBlockVector.dot(normal)));
         final Vector inverseNormal = normal.multiply(-1);
 
-        // check the angle of the arrow against the inverse normal to see if the angle was too shallow
-        // only checks angle on the first bounce
+        // Only glancing shots ricochet: a reflection within 45 degrees of the surface normal
+        // means the arrow hit too squarely to bounce. Later bounces always ricochet.
         if (bounceCount == 0 && arrowInBlockVector.angle(inverseNormal) < Math.PI / 4) {
             return;
         }
@@ -104,18 +101,11 @@ public class CrossbowsManager extends SkillManager {
                 new FixedMetadataValue(pluginRef, bounceCount + 1));
         spawnedArrow.setMetadata(MetadataConstants.METADATA_KEY_SPAWNED_ARROW,
                 new FixedMetadataValue(pluginRef, originalArrowShooter));
-        // Easy fix to recognize the arrow as a crossbow projectile
-        // TODO: Replace the hack with the new API for setting weapon on projectiles
-        if (!spawnedArrow.hasMetadata(METADATA_KEY_CROSSBOW_PROJECTILE)) {
-            spawnedArrow.setMetadata(MetadataConstants.METADATA_KEY_CROSSBOW_PROJECTILE,
-                    MCMMO_METADATA_VALUE);
-        }
-        // There are reasons to keep this despite using the metadata values above
+        // Persist crossbow identity across bounces.
         spawnedArrow.setShotFromCrossbow(true);
 
-        // Don't allow multi-shot or infinite arrows to be picked up
-        if (spawnedArrow.hasMetadata(MetadataConstants.METADATA_KEY_MULTI_SHOT_ARROW)
-                || spawnedArrow.hasMetadata(MetadataConstants.METADATA_KEY_INF_ARROW)) {
+        // Don't allow infinite arrows to be picked up
+        if (spawnedArrow.hasMetadata(MetadataConstants.METADATA_KEY_INF_ARROW)) {
             spawnedArrow.setPickupStatus(AbstractArrow.PickupStatus.DISALLOWED);
         }
 
@@ -128,10 +118,10 @@ public class CrossbowsManager extends SkillManager {
     }
 
     public double getPoweredShotBonusDamage(Player player, double oldDamage) {
-        double damageBonusPercent = getDamageBonusPercent(player);
-        double newDamage = oldDamage + (oldDamage * damageBonusPercent);
+        final double damageBonusPercent = getDamageBonusPercent(player);
+        final double newDamage = oldDamage + (oldDamage * damageBonusPercent);
         return Math.min(newDamage,
-                (oldDamage + mcMMO.p.getAdvancedConfig().getPoweredShotDamageMax()));
+                oldDamage + mcMMO.p.getAdvancedConfig().getPoweredShotDamageMax());
     }
 
     public double getDamageBonusPercent(Player player) {

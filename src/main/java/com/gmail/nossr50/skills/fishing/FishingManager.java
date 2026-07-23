@@ -1,5 +1,6 @@
 package com.gmail.nossr50.skills.fishing;
 
+import com.gmail.nossr50.api.FakeBlockBreakEventType;
 import com.gmail.nossr50.api.ItemSpawnReason;
 import com.gmail.nossr50.config.experience.ExperienceConfig;
 import com.gmail.nossr50.config.treasure.FishingTreasureConfig;
@@ -49,8 +50,10 @@ import org.bukkit.entity.Item;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Sheep;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.util.BoundingBox;
 import org.bukkit.util.Vector;
@@ -62,6 +65,7 @@ public class FishingManager extends SkillManager {
     protected long lastWarned = 0L;
     private BoundingBox lastFishingBoundingBox;
     private boolean sameTarget;
+    private boolean fishingTooOften;
     private int fishCaughtCounter = 1;
     private final int masterAnglerMinWaitLowerBound;
     private final int masterAnglerMaxWaitLowerBound;
@@ -101,8 +105,19 @@ public class FishingManager extends SkillManager {
         }
 
         lastFishCaughtTimestamp = currentTime;
+        fishingTooOften = hasFishedRecently;
 
         return hasFishedRecently;
+    }
+
+    /**
+     * {@return the verdict of the most recent {@link #isFishingTooOften()} check}
+     * Unlike {@link #isFishingTooOften()} this does not update the catch timestamp, so
+     * handlers running later in the same event chain can re-read the verdict without every
+     * catch being treated as a repeat.
+     */
+    public boolean wasFishingTooOften() {
+        return fishingTooOften;
     }
 
     public void processExploiting(Vector centerOfCastVector) {
@@ -190,7 +205,7 @@ public class FishingManager extends SkillManager {
             return false;
         }
 
-        return EventUtils.simulateBlockBreak(block, player);
+        return EventUtils.simulateBlockBreak(block, player, FakeBlockBreakEventType.FAKE);
     }
 
     /**
@@ -222,7 +237,7 @@ public class FishingManager extends SkillManager {
                 SubSkillType.FISHING_FISHERMANS_DIET);
     }
 
-    public void iceFishing(FishHook hook, Block block) {
+    public void iceFishing(FishHook hook, Block block, @Nullable EquipmentSlot fishingHand) {
         // Make a hole
         block.setType(Material.WATER);
 
@@ -237,7 +252,7 @@ public class FishingManager extends SkillManager {
         }
 
         // Recast in the new spot
-        EventUtils.callFakeFishEvent(getPlayer(), hook);
+        EventUtils.callFakeFishEvent(getPlayer(), hook, fishingHand);
     }
 
     public void masterAngler(@NotNull FishHook hook, int lureLevel) {
@@ -393,11 +408,12 @@ public class FishingManager extends SkillManager {
     }
 
     /**
-     * Process the results from a successful fishing trip
+     * Process the results from a successful fishing trip.
      *
      * @param fishingCatch The {@link Item} initially caught
+     * @param fishingHand The hand associated with the fish event, when available
      */
-    public void processFishing(@NotNull Item fishingCatch) {
+    public void processFishing(@NotNull Item fishingCatch, @Nullable EquipmentSlot fishingHand) {
         int fishXp = ExperienceConfig.getInstance()
                 .getXp(PrimarySkillType.FISHING, fishingCatch.getItemStack().getType());
         int treasureXp = 0;
@@ -408,7 +424,7 @@ public class FishingManager extends SkillManager {
 
         if (mcMMO.p.getGeneralConfig().getFishingDropsEnabled() && Permissions.isSubSkillEnabled(
                 player, SubSkillType.FISHING_TREASURE_HUNTER)) {
-            treasure = getFishingTreasure();
+            treasure = getFishingTreasure(fishingHand);
         }
 
         if (treasure != null) {
@@ -519,7 +535,7 @@ public class FishingManager extends SkillManager {
 
                     switch (drop.getType()) {
                         case PLAYER_HEAD:
-                            drop.setDurability((short) 3);
+                            ItemUtils.setItemDamage(drop, 3);
                             SkullMeta skullMeta = (SkullMeta) drop.getItemMeta();
                             skullMeta.setOwningPlayer(targetPlayer);
                             drop.setItemMeta(skullMeta);
@@ -566,7 +582,9 @@ public class FishingManager extends SkillManager {
                     break;
             }
 
-            McMMOPlayerShakeEvent shakeEvent = new McMMOPlayerShakeEvent(getPlayer(), drop);
+            final McMMOPlayerShakeEvent shakeEvent =
+                    new McMMOPlayerShakeEvent(getPlayer(), drop);
+            mcMMO.p.getServer().getPluginManager().callEvent(shakeEvent);
 
             drop = shakeEvent.getDrop();
 
@@ -589,18 +607,11 @@ public class FishingManager extends SkillManager {
      *
      * @return The {@link FishingTreasure} found, or null if no treasure was found.
      */
-    private @Nullable FishingTreasure getFishingTreasure() {
+    private @Nullable FishingTreasure getFishingTreasure(@Nullable EquipmentSlot fishingHand) {
         double diceRoll = Misc.getRandom().nextDouble() * 100;
-        int luck;
-
-        if (getPlayer().getInventory().getItemInMainHand().getType() == Material.FISHING_ROD) {
-            luck = getPlayer().getInventory().getItemInMainHand().getEnchantmentLevel(
-                    mcMMO.p.getEnchantmentMapper().getLuckOfTheSea());
-        } else {
-            // We know something was caught, so if the rod wasn't in the main hand it must be in the offhand
-            luck = getPlayer().getInventory().getItemInOffHand().getEnchantmentLevel(
-                    mcMMO.p.getEnchantmentMapper().getLuckOfTheSea());
-        }
+        ItemStack fishingRod = getFishingRodFromHand(fishingHand);
+        int luck = fishingRod != null ? fishingRod.getEnchantmentLevel(
+                mcMMO.p.getEnchantmentMapper().getLuckOfTheSea()) : 0;
 
         // Rather than subtracting luck (and causing a minimum 3% chance for every drop), scale by luck.
         diceRoll *= (1.0 - luck * mcMMO.p.getGeneralConfig().getFishingLureModifier() / 100);
@@ -635,7 +646,7 @@ public class FishingManager extends SkillManager {
         short maxDurability = treasureDrop.getType().getMaxDurability();
 
         if (maxDurability > 0) {
-            treasureDrop.setDurability((short) (Misc.getRandom().nextInt(maxDurability)));
+            ItemUtils.setItemDamage(treasureDrop, Misc.getRandom().nextInt(maxDurability));
         }
 
         treasure.setDrop(treasureDrop);
@@ -696,11 +707,24 @@ public class FishingManager extends SkillManager {
 
         int specificChance = 1;
 
+        outer:
         for (EnchantmentTreasure enchantmentTreasure : possibleEnchants) {
             Enchantment possibleEnchantment = enchantmentTreasure.getEnchantment();
 
-            if (treasureDrop.getItemMeta().hasConflictingEnchant(possibleEnchantment)
-                    || Misc.getRandom().nextInt(specificChance) != 0) {
+            if (!mcMMO.p.getGeneralConfig().getFishingAllowConflictingEnchants()) {
+                final ItemMeta meta = treasureDrop.getItemMeta();
+                if (meta != null && meta.hasConflictingEnchant(possibleEnchantment)) {
+                    continue;
+                }
+
+                for (final Enchantment existingEnchantment : enchants.keySet()) {
+                    if (existingEnchantment.conflictsWith(possibleEnchantment)) {
+                        continue outer;
+                    }
+                }
+            }
+
+            if (Misc.getRandom().nextInt(specificChance) != 0) {
                 continue;
             }
 
@@ -746,5 +770,25 @@ public class FishingManager extends SkillManager {
 
     public int getMasterAnglerMaxWaitLowerBound() {
         return masterAnglerMaxWaitLowerBound;
+    }
+
+    private @Nullable ItemStack getFishingRodFromHand(@Nullable EquipmentSlot fishingHand) {
+        if (fishingHand == EquipmentSlot.HAND) {
+            return getFishingRodOrNull(getPlayer().getInventory().getItemInMainHand());
+        }
+
+        if (fishingHand == EquipmentSlot.OFF_HAND) {
+            return getFishingRodOrNull(getPlayer().getInventory().getItemInOffHand());
+        }
+
+        return null;
+    }
+
+    private @Nullable ItemStack getFishingRodOrNull(@Nullable ItemStack itemStack) {
+        if (itemStack != null && itemStack.getType() == Material.FISHING_ROD) {
+            return itemStack;
+        }
+
+        return null;
     }
 }
