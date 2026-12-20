@@ -21,6 +21,7 @@ import com.gmail.nossr50.util.skills.CombatUtils;
 import com.gmail.nossr50.util.skills.SkillTools;
 import java.util.ArrayList;
 import java.util.UUID;
+import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.block.BlockState;
 import org.bukkit.entity.LivingEntity;
@@ -693,7 +694,18 @@ public final class ExperienceAPI {
      * @throws InvalidSkillException if the given skill is not valid
      */
     public static void addLevel(Player player, String skillType, int levels) {
-        getPlayer(player).addLevels(getSkillType(skillType), levels);
+        final McMMOPlayer mmoPlayer = getPlayer(player);
+        final PrimarySkillType skill = getSkillType(skillType);
+
+        // Plugins call this from async chat handlers. The levels were added, but the level up
+        // event then threw for being fired off the main thread, cutting the caller short.
+        if (!Bukkit.isPrimaryThread()) {
+            mcMMO.p.getFoliaLib().getScheduler().runAtEntity(player,
+                    task -> mmoPlayer.addLevels(skill, levels));
+            return;
+        }
+
+        mmoPlayer.addLevels(skill, levels);
     }
 
     /**
